@@ -24,9 +24,16 @@ class RecommendRequest(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Pre-warm FastEmbed ONNX once at startup to keep warm latency < 5s and RAM < 512 MB."""
-    app.state.embedder = get_embedding_model()
+    """Initialize app state without blocking 0.0.0.0:$PORT binding on Render."""
+    app.state.embedder = None
     yield
+
+
+def _get_or_load_embedder(app_instance: FastAPI):
+    """Lazy-load FastEmbed ONNX on the first request and cache it for subsequent requests."""
+    if getattr(app_instance.state, "embedder", None) is None:
+        app_instance.state.embedder = get_embedding_model()
+    return app_instance.state.embedder
 
 
 app = FastAPI(title="Movie Buddy", lifespan=lifespan)
@@ -61,7 +68,7 @@ def recommend(payload: RecommendRequest) -> dict[str, Any]:
             "picks": [],
         }
 
-    embedder = getattr(app.state, "embedder", None) or get_embedding_model()
+    embedder = _get_or_load_embedder(app)
     retrieval = retrieve_titles(query, top_k=5, embedder=embedder)
     generated = generate_recommendations(query, retrieval)
     verified = verify_output_guardrail(generated, retrieval.get("picks", []))
